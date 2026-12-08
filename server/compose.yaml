@@ -1,0 +1,54 @@
+# Self-hosted SonarQube Community Build with PostgreSQL, shared by every repository of the account.
+# SonarQube listens on 127.0.0.1:9000 only; the host's Caddy publishes it over HTTPS (sonar.caddy).
+# Images pinned by tag and digest (multi-arch index: amd64 and arm64).
+name: sonarqube
+
+services:
+  db:
+    image: postgres:17.11-alpine3.23@sha256:3a5d537cf82c9dc297fe985add4a7e1111b5c9ec52439073968d0fec9cf1ed08
+    env_file: /mnt/data/sonarqube/secrets/db.env   # POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB (mode 600)
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    networks: [sonar]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sonar -d sonar"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  sonarqube:
+    image: sonarqube:26.12.0.136340-community@sha256:94ee8e7807f7eabc591eb00000a71d6d4e13327e631a3af0cd9b8abe2d3d6be6
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: /mnt/data/sonarqube/secrets/sonar.env  # SONAR_JDBC_URL, SONAR_JDBC_USERNAME, SONAR_JDBC_PASSWORD
+    environment:
+      # Heap sizes for ~30 projects: web 1 GB, compute engine 2 GB, search 2 GB (the container limit leaves room).
+      SONAR_WEB_JAVAOPTS: "-Xmx1g -Xms512m"
+      SONAR_CE_JAVAOPTS: "-Xmx2g -Xms512m"
+      SONAR_SEARCH_JAVAOPTS: "-Xmx2g -Xms2g"
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - data:/opt/sonarqube/data
+      - extensions:/opt/sonarqube/extensions
+      - logs:/opt/sonarqube/logs
+    networks: [sonar]
+    mem_limit: 6g
+    ulimits:
+      nofile: { soft: 131072, hard: 131072 }
+      nproc: 8192
+    stop_grace_period: 60s
+    restart: unless-stopped
+
+networks:
+  sonar:
+    name: sonar-net
+
+volumes:
+  postgres:
+  data:
+  extensions:
+  logs:

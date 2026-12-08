@@ -1,0 +1,28 @@
+# Adding a repository
+
+1. Add an entry to your registry file (keep it outside this public repository if it names private ones):
+
+   ```json
+   [{"repo": "my-service", "language": "python",
+     "setup": "pip install -e '.[test]' pytest-cov",
+     "test": "pytest -q --cov=. --cov-report=xml:coverage.xml"}]
+   ```
+
+   | Field | Meaning |
+   |---|---|
+   | `language` | `python`, `java`, or `none` (code is analysed, no tests are run) |
+   | `setup`, `test` | Shell commands. Python coverage must be written to `coverage.xml` at the repository root |
+   | `build`, `binaries` | Java: the command that compiles, and the folder(s) of classes (wildcards allowed). Without them the Java code is analysed without bytecode (fewer rules) |
+   | `jacoco` | Java: path of the JaCoCo XML report |
+   | `python_version`, `java_version` | Versions to set up and to analyse for |
+   | `exclusions` | Extra `sonar.exclusions` patterns (generated files, vendored code, data) |
+   | `properties` | Any other `sonar.*` property |
+   | `with` | Any other input of the reusable workflow, e.g. `{"gate-blocking": true}`, `{"java": true}` for Python repositories with some Java |
+
+2. Run `SONAR_ADMIN_TOKEN=... python3 tools/onboard.py REGISTRY.json --only my-service` (`--dry-run` first shows
+   the two files it would write). It creates the project and the token, sets the secret, and merges a pull request
+   with `.github/workflows/sonar.yml` and `sonar-project.properties`.
+3. The merge is a push to main, so the first analysis starts at once. Its link is in the job summary.
+
+Tests that fail do not stop the analysis (`tests-must-pass: false` by default); the coverage of the tests that
+ran is reported. Set `tests-must-pass: true` once the tests are reliable in CI.

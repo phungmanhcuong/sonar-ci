@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Onboard GitHub repositories to the shared SonarQube, or rotate their tokens. Re-runnable.
+
+    SONAR_ADMIN_TOKEN=squ_... python3 tools/onboard.py REGISTRY.json [--only a,b] [--rotate] [--dry-run]
+
+For each repository in the registry:
+  1. the Sonar project <owner>_<repo> exists (private, main branch = the repository's default branch);
+  2. the repository has the secret SONAR_TOKEN: a project analysis token named gh-<repo>, made when the secret is
+     missing or with --rotate (the old token of that name is revoked first);
+  3. the repository has .github/workflows/sonar.yml (calling the reusable workflow at this repo's commit) and
+     sonar-project.properties, merged to the default branch through a pull request.
+
+The registry stays outside this public repository (it may name private repositories). One entry:
+  {"repo": "aws-sqs-simulator", "language": "python",          # python | java | none
+   "setup": "pip install -e '.[test]' pytest-cov",            # optional
+   "test": "pytest -q --cov=. --cov-report=xml:coverage.xml",  # optional; python coverage goes to coverage.xml
+   "build": "mvn -B -q -DskipTests compile",                   # optional (java)
+   "binaries": "target/classes",                               # java; default .sonar-classes (empty: no bytecode)
+   "jacoco": "target/site/jacoco/jacoco.xml",                  # optional (java coverage)
+   "python_version": "3.12", "java_version": "21",
+   "exclusions": ["docs/**"], "properties": {"sonar.cpd.exclusions": "..."}, "with": {"tests-must-pass": true}}
+Needs gh (authenticated) and git. SONAR_ADMIN_TOKEN: a user token of a Sonar administrator; never put it in GitHub.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+
+OWNER = "phungmanhcuong"
+HOST = os.environ.get("SONAR_HOST_URL", "https://sonar.synapselearn.io")
+HERE = pathlib.Path(__file__).resolve().parent.parent
+BRANCH = "sonar-onboarding"
+TEST_PATTERNS = ["**/tests/**", "**/test/**", "**/test_*.py", "**/*_test.py", "**/conftest.py", "**/src/test/**"]
+COMMON_EXCLUSIONS = ["**/.venv/**", "**/venv/**", "**/node_modules/**", "**/build/**", "**/dist/**", "**/target/**",
+                     "**/.terraform/**", "**/__pycache__/**", "**/*.min.js", "**/.sonar-classes/**"]
+
+
+def sh(*args, input=None, check=True, cwd=None) -> str:
+    r = subprocess.run(args, input=input, capture_output=True, text=True, cwd=cwd)
+    if check and r.returncode:
+        raise RuntimeError(f"{' '.join(args[:4])}: {r.stderr.strip()[:400]}")
+    return r.stdout.strip()
+
+
+def sonar(method: str, path: str, **params):
+    data = urllib.parse.urlencode(params).encode() if method == "POST" else None
+    url = f"{HOST}/api/{path}" + ("" if method == "POST" else "?" + urllib.parse.urlencode(params))
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"Authorization": "Bearer " + os.environ["SONAR_ADMIN_TOKEN"]})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            body = r.read()
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"{method} {path}: {e.code} {e.read()[:300]!r}") from None
+    return json.loads(body) if body else {}
+
+
+def properties(entry: dict, key: str) -> str:
+    lang = entry.get("language", "none")
+    lines = [f"# Analysis settings for the shared SonarQube (written by {OWNER}/sonar-ci tools/onboard.py).",
+             f"sonar.projectKey={key}", f"sonar.projectName={entry['repo']}", "sonar.sourceEncoding=UTF-8",
+             "sonar.sources=.", "sonar.tests=.",
+             "sonar.test.inclusions=" + ",".join(TEST_PATTERNS),
+             "sonar.exclusions=" + ",".join(TEST_PATTERNS + COMMON_EXCLUSIONS + entry.get("exclusions", [])),
+             "sonar.test.exclusions=" + ",".join(COMMON_EXCLUSIONS + entry.get("exclusions", []))]
+    if lang == "python" or entry.get("python_version"):
+        lines.append(f"sonar.python.version={entry.get('python_version', '3.12')}")
+    if lang == "python" and entry.get("test"):
+        lines.append("sonar.python.coverage.reportPaths=coverage.xml")
+    if lang == "java" or entry.get("with", {}).get("java"):
+        lines.append(f"sonar.java.binaries={entry.get('binaries', '.sonar-classes')}")
+        lines.append(f"sonar.java.source={entry.get('java_version', '21')}")
+        if entry.get("jacoco"):
+            lines.append(f"sonar.coverage.jacoco.xmlReportPaths={entry['jacoco']}")
+    for k, v in entry.get("properties", {}).items():
+        lines.append(f"{k}={v}")
+    return "\n".join(lines) + "\n"
+
+
+def caller(entry: dict, branch: str, sha: str, tag: str) -> str:
+    def q(v):
+        return json.dumps(v) if isinstance(v, str) else str(v).lower()
+    with_ = {}
+    for field, name in (("setup", "setup-command"), ("test", "test-command"), ("build", "build-command"),
+                        ("python_version", "python-version"), ("java_version", "java-version")):
+        if entry.get(field):
+            with_[name] = entry[field]
+    with_.update(entry.get("with", {}))
+    text = (HERE / "templates/caller.yml").read_text()
+    text = "\n".join(l for l in text.splitlines() if not l.startswith("# .github") and not l.startswith("# Settings"))
+    text = f"# Shared SonarQube analysis ({OWNER}/sonar-ci). Settings: sonar-project.properties.\n" + text.lstrip("\n")
+    return (text.replace("__BRANCH__", branch).replace("__SHA__", sha).replace("__TAG__", tag)
+            .replace("__LANGUAGE__", entry.get("language", "none"))
+            .replace("__WITH__", "".join(f"      {k}: {q(v)}\n" for k, v in with_.items()))) + "\n"
+
+
+def onboard(entry: dict, sha: str, tag: str, rotate: bool, dry: bool) -> str:
+    repo = entry["repo"]
+    full = f"{OWNER}/{repo}"
+    key = f"{OWNER}_{repo}"
+    info = json.loads(sh("gh", "repo", "view", full, "--json", "defaultBranchRef,isArchived"))
+    branch = info["defaultBranchRef"]["name"]
+    done = []
+    # 1. project
+    if not sonar("GET", "projects/search", projects=key)["components"]:
+        done.append("project")
+        if not dry:
+            sonar("POST", "projects/create", project=key, name=repo, mainBranch=branch, visibility="private")
+    # 2. token
+    has_secret = "SONAR_TOKEN" in sh("gh", "secret", "list", "-R", full, "--json", "name", "-q", ".[].name").split()
+    if rotate or not has_secret:
+        done.append("token")
+        if not dry:
+            name = f"gh-{repo}"
+            mine = sonar("GET", "user_tokens/search")["userTokens"]
+            if any(t["name"] == name for t in mine):
+                sonar("POST", "user_tokens/revoke", name=name)
+            tok = sonar("POST", "user_tokens/generate", name=name, type="PROJECT_ANALYSIS_TOKEN", projectKey=key)
+            sh("gh", "secret", "set", "SONAR_TOKEN", "-R", full, input=tok["token"])
+    # 3. files, through a pull request
+    with tempfile.TemporaryDirectory() as tmp:
+        sh("gh", "repo", "clone", full, tmp, "--", "--depth", "1", "-q")
+        files = {".github/workflows/sonar.yml": caller(entry, branch, sha, tag),
+                 "sonar-project.properties": properties(entry, key)}
+        changed = [p for p, text in files.items()
+                   if not (pathlib.Path(tmp, p).exists() and pathlib.Path(tmp, p).read_text() == text)]
+        if changed:
+            done.append("files")
+            if dry:
+                for p in changed:
+                    print(f"--- {repo}/{p}\n{files[p]}")
+            else:
+                sh("git", "checkout", "-q", "-b", BRANCH, cwd=tmp)
+                for p in changed:
+                    pathlib.Path(tmp, p).parent.mkdir(parents=True, exist_ok=True)
+                    pathlib.Path(tmp, p).write_text(files[p])
+                sh("git", "add", *changed, cwd=tmp)
+                sh("git", "commit", "-q", "-m", "Analyse with the shared SonarQube (sonar-ci)", cwd=tmp)
+                sh("git", "push", "-q", "-f", "origin", BRANCH, cwd=tmp)
+                body = (f"Adds the shared SonarQube analysis: `.github/workflows/sonar.yml` calls "
+                        f"`{OWNER}/sonar-ci` at {tag}; settings in `sonar-project.properties`. It runs on push to "
+                        f"`{branch}` and on manual dispatch.")
+                existing = sh("gh", "pr", "list", "-R", full, "--head", BRANCH, "--json", "number", "-q", ".[].number")
+                if not existing:
+                    sh("gh", "pr", "create", "-R", full, "--base", branch, "--head", BRANCH,
+                       "--title", "Analyse with the shared SonarQube", "--body", body)
+                sh("gh", "pr", "merge", "-R", full, BRANCH, "--squash", "--delete-branch")
+    return ",".join(done) or "up to date"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("registry")
+    ap.add_argument("--only", help="comma-separated repository names")
+    ap.add_argument("--rotate", action="store_true", help="make new tokens even when the secret exists")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    if not os.environ.get("SONAR_ADMIN_TOKEN"):
+        sys.exit("SONAR_ADMIN_TOKEN is not set")
+    sha = sh("git", "rev-parse", "HEAD", cwd=HERE)
+    tag = sh("git", "describe", "--tags", "--exact-match", "HEAD", cwd=HERE, check=False) or sha[:7]
+    if not a.dry_run and sh("git", "branch", "-r", "--contains", sha, cwd=HERE, check=False) == "":
+        sys.exit(f"sonar-ci {sha[:7]} is not pushed: callers would point at a missing commit")
+    entries = json.loads(pathlib.Path(a.registry).read_text())
+    only = set(a.only.split(",")) if a.only else None
+    bad = 0
+    for e in entries:
+        if only and e["repo"] not in only:
+            continue
+        try:
+            print(f"{e['repo']}: {onboard(e, sha, tag, a.rotate, a.dry_run)}", flush=True)
+        except Exception as ex:  # noqa: BLE001  (one repository's failure must not stop the others)
+            bad += 1
+            print(f"{e['repo']}: FAILED {ex}", flush=True)
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,19 @@
+# .github/workflows/sonar.yml of a repository analysed by the shared SonarQube (written by sonar-ci tools/onboard.py).
+# Settings of the analysis itself live in sonar-project.properties.
+name: sonar
+
+on:
+  push:
+    branches: [__BRANCH__]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sonar:
+    uses: phungmanhcuong/sonar-ci/.github/workflows/sonar.yml@__SHA__ # __TAG__
+    with:
+      language: __LANGUAGE__
+__WITH__    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

@@ -1,0 +1,21 @@
+# SonarQube over HTTPS. Installed as /etc/caddy/sites/sonar.caddy and loaded by an `import /etc/caddy/sites/*.caddy`
+# line in the host's main Caddyfile; setup.sh puts the domain in place of __SONAR_DOMAIN__. Caddy gets and renews the Let's Encrypt certificate itself.
+__SONAR_DOMAIN__ {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	# Analysis reports of large repositories are uploaded in one request.
+	request_body {
+		max_size 200MB
+	}
+	# Database migration after an upgrade is started on the host (setup.sh, 127.0.0.1:9000), never from outside:
+	# these answer without a login while a migration is pending.
+	@local_only path /setup /setup/* /api/system/migrate_db /api/system/db_migration_status
+	respond @local_only 403
+	encode gzip
+	reverse_proxy 127.0.0.1:9000
+}
