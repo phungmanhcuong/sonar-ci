@@ -21,9 +21,12 @@
    | `properties` | Any other `sonar.*` property |
    | `with` | Any other input of the reusable workflow, e.g. `{"gate-blocking": true}`, `{"java": true}` for Python repositories with some Java |
 
-2. Run `SONAR_ADMIN_TOKEN=... python3 tools/onboard.py REGISTRY.json --only my-service` (`--dry-run` first shows
-   the two files it would write). It creates the project and the token, sets the secret, and merges a pull request
-   with `.github/workflows/sonar.yml` and `sonar-project.properties`.
+2. Run `SONAR_ADMIN_TOKEN=... python3 tools/onboard.py REGISTRY.json --only my-service --require-check`
+   (`--dry-run` first shows what it would do). It creates the projects `<key>` and `<key>_pr` and their tokens, sets
+   the secrets `SONAR_TOKEN` and `SONAR_PR_TOKEN` (the latter for Dependabot too), merges a pull request with
+   `.github/workflows/sonar.yml` and `sonar-project.properties` (auto-merge when a ruleset already requires the
+   check), and adds the ruleset that makes the check mandatory. Fix or triage the first analysis's issues before
+   adding the ruleset: afterwards every change goes through a pull request.
    The project's quality gate is chosen from the entry: with a coverage report (`language: python` with `test`, or
    `jacoco`) it is `Shared Gate` (Sonar way: no new issues, 80 % coverage and at most 3 % duplication on new code,
    hotspots reviewed); otherwise `Shared Gate (no tests)`, the same without the coverage condition, which would

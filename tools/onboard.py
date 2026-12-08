@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Onboard GitHub repositories to the shared SonarQube, or rotate their tokens. Re-runnable.
 
-    SONAR_ADMIN_TOKEN=squ_... python3 tools/onboard.py REGISTRY.json [--only a,b] [--rotate] [--dry-run]
+    SONAR_ADMIN_TOKEN=squ_... python3 tools/onboard.py REGISTRY.json [--only a,b] [--rotate] [--require-check] [--dry-run]
 
 For each repository in the registry:
   1. the Sonar projects <owner>_<repo> and <owner>_<repo>_pr (pull requests) exist, private, with the same gate;
@@ -10,7 +10,10 @@ For each repository in the registry:
      missing or with --rotate (the old token of that name is revoked first);
   3. the repository has .github/workflows/sonar.yml (calling the reusable workflow at this repo's commit) and
      sonar-project.properties, merged to the default branch through a pull request (auto-merge, after the required
-     check, when a ruleset protects the branch).
+     check, when a ruleset protects the branch);
+  4. with --require-check: the ruleset templates/ruleset.json on the default branch (changes only through a pull
+     request whose check "sonar / sonar" passed; no bypass, not even for admins). GitHub Free has rulesets for
+     public repositories only: a private one is reported and left unprotected.
 
 The registry stays outside this public repository (it may name private repositories). One entry:
   {"repo": "aws-sqs-simulator", "language": "python",          # python | java | none
@@ -116,7 +119,24 @@ def caller(entry: dict, branch: str, sha: str, tag: str) -> str:
             .replace("__WITH__", "".join(f"      {k}: {q(v)}\n" for k, v in with_.items()))) + "\n"
 
 
-def onboard(entry: dict, sha: str, tag: str, rotate: bool, dry: bool) -> str:
+def require_check(full: str, dry: bool) -> str:
+    """The ruleset of templates/ruleset.json on the repository, created or updated; "" when already in place."""
+    want = json.loads((HERE / "templates/ruleset.json").read_text())
+    r = subprocess.run(["gh", "api", f"repos/{full}/rulesets"], capture_output=True, text=True)
+    if r.returncode:
+        return "ruleset-unavailable (GitHub Free: private repository)" if "Upgrade to GitHub Pro" in r.stdout + r.stderr \
+            else f"ruleset-error {r.stderr.strip()[:120]}"
+    same = [x for x in json.loads(r.stdout) if x["name"] == want["name"]]
+    if dry:
+        return "ruleset" if not same else ""
+    if same:
+        sh("gh", "api", "-X", "PUT", f"repos/{full}/rulesets/{same[0]['id']}", "--input", "-", input=json.dumps(want))
+        return ""
+    sh("gh", "api", "-X", "POST", f"repos/{full}/rulesets", "--input", "-", input=json.dumps(want))
+    return "ruleset"
+
+
+def onboard(entry: dict, sha: str, tag: str, rotate: bool, dry: bool, require: bool = False) -> str:
     repo = entry["repo"]
     full = f"{OWNER}/{repo}"
     key = f"{OWNER}_{repo}"
@@ -186,6 +206,10 @@ def onboard(entry: dict, sha: str, tag: str, rotate: bool, dry: bool) -> str:
                 if merged.returncode:      # a ruleset requires the check first: merge when it passes
                     sh("gh", "pr", "merge", "-R", full, BRANCH, "--squash", "--delete-branch", "--auto")
                     done.append("auto-merge")
+    if require:
+        note = require_check(full, dry)
+        if note:
+            done.append(note)
     return ",".join(done) or "up to date"
 
 
@@ -194,6 +218,7 @@ def main():
     ap.add_argument("registry")
     ap.add_argument("--only", help="comma-separated repository names")
     ap.add_argument("--rotate", action="store_true", help="make new tokens even when the secret exists")
+    ap.add_argument("--require-check", action="store_true", help="add the no-bypass ruleset (templates/ruleset.json)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     if not os.environ.get("SONAR_ADMIN_TOKEN"):
@@ -209,7 +234,7 @@ def main():
         if only and e["repo"] not in only:
             continue
         try:
-            print(f"{e['repo']}: {onboard(e, sha, tag, a.rotate, a.dry_run)}", flush=True)
+            print(f"{e['repo']}: {onboard(e, sha, tag, a.rotate, a.dry_run, a.require_check)}", flush=True)
         except Exception as ex:  # noqa: BLE001  (one repository's failure must not stop the others)
             bad += 1
             print(f"{e['repo']}: FAILED {ex}", flush=True)

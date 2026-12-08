@@ -52,3 +52,13 @@ Restore into an empty database (`dropdb`/`createdb` first), not over a live one.
 
 Remove `/etc/caddy/sites/sonar.caddy` and reload Caddy. SonarQube stays reachable on the host's 127.0.0.1:9000.
 Stop it entirely with `sudo systemctl stop sonarqube`.
+
+## Mandatory check: what to know
+
+- Every change to a protected default branch goes through a pull request whose check `sonar / sonar` passed;
+  nobody can bypass it, including the owner and scripts that used to push to main. To lift it for one repository:
+  repository Settings > Rules > Rulesets > "Sonar check required (sonar-ci)" > disable (or delete).
+- When the server is down, no pull request can be merged (the check cannot run). Keep the server up; or disable the
+  rulesets for the outage.
+- An issue that is not a problem: mark it *False positive* or *Accept* in the project `<key>` with a comment. The
+  `_pr` project only compares a pull request with its base, so an existing issue never fails a pull request.
