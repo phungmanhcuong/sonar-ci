@@ -19,7 +19,7 @@ The registry stays outside this public repository (it may name private repositor
    "jacoco": "target/site/jacoco/jacoco.xml",                  # optional (java coverage)
    "python_version": "3.12", "java_version": "21", "java_source": "8",          # java_source: language level analysed
    "exclusions": ["docs/**"],                                  # not analysed at all
-   "coverage_exclusions": ["scripts/**"],                      # analysed, not counted for coverage (examples/** always)
+   "coverage_exclusions": ["scripts/**"],                      # analysed, not counted for coverage (**/examples/** always)
    "properties": {"sonar.cpd.exclusions": "..."}, "with": {"tests-must-pass": true}}
 A repository with a coverage report (python with "test", java with "jacoco") gets the gate "Shared Gate"; any other
 gets "Shared Gate (no tests)", which has no coverage condition.
@@ -84,11 +84,15 @@ def properties(entry: dict, key: str) -> str:
         lines.append("sonar.python.coverage.reportPaths=coverage.xml")
     if lang == "java" or entry.get("with", {}).get("java"):
         lines.append(f"sonar.java.binaries={entry.get('binaries', '.sonar-classes')}")
-        lines.append(f"sonar.java.source={entry.get('java_source', entry.get('java_version', '21'))}")
+        lines.append(f"sonar.java.source={entry.get('java_source') or entry.get('java_version') or '21'}")
         if entry.get("jacoco"):
             lines.append(f"sonar.coverage.jacoco.xmlReportPaths={entry['jacoco']}")
-    lines.append("sonar.coverage.exclusions=" + ",".join(["**/examples/**"] + entry.get("coverage_exclusions", [])))
-    for k, v in entry.get("properties", {}).items():
+    extra = dict(entry.get("properties") or {})
+    cov = ["**/examples/**"] + list(entry.get("coverage_exclusions") or [])
+    if extra.get("sonar.coverage.exclusions"):
+        cov += [x for x in extra.pop("sonar.coverage.exclusions").split(",") if x]
+    lines.append("sonar.coverage.exclusions=" + ",".join(cov))
+    for k, v in extra.items():
         lines.append(f"{k}={v}")
     return "\n".join(lines) + "\n"
 
@@ -125,7 +129,8 @@ def onboard(entry: dict, sha: str, tag: str, rotate: bool, dry: bool) -> str:
     # 1b. quality gate: without a coverage report, coverage on new code would read 0 % and fail every change
     has_cov = (entry.get("language") == "python" and entry.get("test")) or entry.get("jacoco")
     gate = "Shared Gate" if has_cov else "Shared Gate (no tests)"
-    current = sonar("GET", "qualitygates/get_by_project", project=key).get("qualityGate", {}).get("name")
+    current = None if (dry and "project" in done) else \
+        sonar("GET", "qualitygates/get_by_project", project=key).get("qualityGate", {}).get("name")
     if current != gate:
         done.append("gate")
         if not dry:

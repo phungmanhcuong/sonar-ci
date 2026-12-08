@@ -103,12 +103,32 @@ echo "default gate: $GATE"
 # A second gate for repositories whose analysis runs no tests (no coverage report): the same conditions without
 # coverage on new code, which would otherwise read 0 % and fail every change. onboard.py picks it for them.
 NOTESTS="Shared Gate (no tests)"
-if ! api "$API/qualitygates/list" | grep -q "\"name\":\"$NOTESTS\""; then
-  api -X POST "$API/qualitygates/copy" --data-urlencode "sourceName=$GATE" --data-urlencode "name=$NOTESTS" >/dev/null
-fi
-api "$API/qualitygates/show?name=$(printf %s "$NOTESTS" | sed 's/ /%20/g; s/(/%28/g; s/)/%29/g')" \
-  | python3 -c 'import json,sys; [print(c["id"]) for c in json.load(sys.stdin)["conditions"] if c["metric"] == "new_coverage"]' \
-  | while read -r id; do api -X POST "$API/qualitygates/delete_condition" --data-urlencode "id=$id"; done
+# A copy is independent of its source, so on every run its conditions are made equal to $GATE's minus coverage.
+ADMIN_PW_FILE="$SECRETS/admin.pw" python3 - "$GATE" "$NOTESTS" <<'PY'
+import base64, json, os, sys, urllib.parse, urllib.request
+api = "http://127.0.0.1:9000/api/qualitygates/"
+auth = "Basic " + base64.b64encode(b"admin:" + open(os.environ["ADMIN_PW_FILE"]).read().strip().encode()).decode()
+def call(path, post=False, **q):
+    data = urllib.parse.urlencode(q).encode()
+    req = urllib.request.Request(api + path + ("" if post else "?" + data.decode()), data=data if post else None,
+                                 headers={"Authorization": auth})
+    body = urllib.request.urlopen(req, timeout=30).read()
+    return json.loads(body) if body else {}
+source, target = sys.argv[1], sys.argv[2]
+if not any(g["name"] == target for g in call("list")["qualitygates"]):
+    call("copy", post=True, sourceName=source, name=target)
+want = {c["metric"]: c for c in call("show", name=source).get("conditions", []) if c["metric"] != "new_coverage"}
+have = {c["metric"]: c for c in call("show", name=target).get("conditions", [])}
+for metric, c in have.items():
+    if metric not in want:
+        call("delete_condition", post=True, id=c["id"])
+    elif (c["op"], c["error"]) != (want[metric]["op"], want[metric]["error"]):
+        call("update_condition", post=True, id=c["id"], metric=metric, op=want[metric]["op"], error=want[metric]["error"])
+for metric, c in want.items():
+    if metric not in have:
+        call("create_condition", post=True, gateName=target, metric=metric, op=c["op"], error=c["error"])
+print("conditions of", target + ":", sorted(c["metric"] for c in call("show", name=target).get("conditions", [])))
+PY
 echo "gate for repositories without tests: $NOTESTS"
 
 # 8. HTTPS through the host's Caddy: the site file, and the import line in the main Caddyfile.

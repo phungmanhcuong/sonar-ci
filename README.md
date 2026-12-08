@@ -27,8 +27,9 @@ flowchart LR
 - The server is a **Community Build**: it keeps one branch (main). The analysis runs on push to the default
   branch and on manual dispatch, never on pull requests (a pull-request run would replace main's result).
   Pull requests from forks never see the secret; the workflow skips when it is empty.
-- The quality gate `Shared Gate` (a copy of Sonar way) is the default. It is reported, and fails the job only
-  when the caller sets `gate-blocking: true`.
+- The quality gate `Shared Gate` (a copy of Sonar way) is the default; repositories whose analysis runs no tests
+  get `Shared Gate (no tests)`, the same without the coverage condition. The gate is reported, and fails the job
+  only when the caller sets `gate-blocking: true`.
 - Nothing on the server can be read without a login or token (`sonar.forceAuthentication`), so badges are not used.
 
 ## A repository's files
