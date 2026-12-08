@@ -6,6 +6,7 @@
 #   /mnt/data/sonarqube/secrets/admin.pw             admin password (random, mode 600)
 #   /etc/caddy/sites/sonar.caddy                     the HTTPS site, imported by the main Caddyfile
 set -euo pipefail
+umask 077   # secrets and database dumps are readable by the owner only
 : "${SONAR_DOMAIN:?set SONAR_DOMAIN, e.g. sonar.example.com}"
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=/mnt/data/sonarqube
@@ -35,7 +36,6 @@ sudo sysctl -q -p /etc/sysctl.d/99-sonarqube.conf
 sudo install -d -m 700 -o "$USER" "$ROOT" "$SECRETS" "$ROOT/backups"
 if [ ! -f "$SECRETS/db.env" ]; then
   pw=$(openssl rand -hex 24)
-  umask 077
   printf 'POSTGRES_USER=sonar\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=sonar\n' "$pw" > "$SECRETS/db.env"
   printf 'SONAR_JDBC_URL=jdbc:postgresql://db:5432/sonar\nSONAR_JDBC_USERNAME=sonar\nSONAR_JDBC_PASSWORD=%s\n' "$pw" > "$SECRETS/sonar.env"
 fi
@@ -71,16 +71,20 @@ if [ "$(status)" = DB_MIGRATION_NEEDED ]; then
   wait_for UP
 fi
 
-# 5. Replace the default admin password.
-if [ ! -f "$SECRETS/admin.pw" ]; then
+# 5. Replace the default admin password whenever admin:admin works (a new or reset database), even when an old
+#    admin.pw exists. Credentials go to curl in a config file, never on its command line (ps would show them).
+auth() { printf 'user = "admin:%s"\n' "$1" > "$SECRETS/curl.cfg"; }
+if curl -s -u admin:admin "$API/authentication/validate" | grep -q '"valid":true'; then
   new=$(openssl rand -base64 24 | tr -d '/+=')Aa1!
-  curl -fsS -u admin:admin -X POST "$API/users/change_password" \
-    --data-urlencode login=admin --data-urlencode previousPassword=admin --data-urlencode "password=$new"
-  (umask 077; printf '%s\n' "$new" > "$SECRETS/admin.pw")
+  auth admin
+  printf '%s' "$new" | curl -fsS -K "$SECRETS/curl.cfg" -X POST "$API/users/change_password" \
+    --data-urlencode login=admin --data-urlencode previousPassword=admin --data-urlencode password@-
+  printf '%s\n' "$new" > "$SECRETS/admin.pw"
   echo "admin password changed"
 fi
-ADMIN="admin:$(cat "$SECRETS/admin.pw")"
-api() { curl -fsS -u "$ADMIN" "$@"; }
+auth "$(cat "$SECRETS/admin.pw")"
+trap 'rm -f "$SECRETS/curl.cfg"' EXIT
+api() { curl -fsS -K "$SECRETS/curl.cfg" "$@"; }
 set_global() { api -X POST "$API/settings/set" --data-urlencode "key=$1" --data-urlencode "value=$2"; }
 
 # 6. Server settings for an instance on the internet.

@@ -38,9 +38,12 @@ OWNER = "phungmanhcuong"
 HOST = os.environ.get("SONAR_HOST_URL", "https://sonar.synapselearn.io")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BRANCH = "sonar-onboarding"
-TEST_PATTERNS = ["**/tests/**", "**/test/**", "**/test_*.py", "**/*_test.py", "**/conftest.py", "**/src/test/**"]
+TEST_PATTERNS = ["**/tests/**", "**/test/**", "**/test_*.py", "**/*_test.py", "**/conftest.py", "**/src/test/**",
+                 "**/*Test.java", "**/*Tests.java", "**/*IT.java"]
 COMMON_EXCLUSIONS = ["**/.venv/**", "**/venv/**", "**/node_modules/**", "**/build/**", "**/dist/**", "**/target/**",
-                     "**/.terraform/**", "**/__pycache__/**", "**/*.min.js", "**/.sonar-classes/**"]
+                     "**/.terraform/**", "**/__pycache__/**", "**/*.min.js", "**/.sonar-classes/**",
+                     "coverage.xml", "**/coverage.xml",
+                     "**/.pytest_cache/**", "**/*.egg-info/**", "**/htmlcov/**"]
 
 
 def sh(*args, input=None, check=True, cwd=None) -> str:

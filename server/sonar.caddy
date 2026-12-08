@@ -8,14 +8,32 @@ __SONAR_DOMAIN__ {
 		Referrer-Policy strict-origin-when-cross-origin
 		-Server
 	}
-	# Analysis reports of large repositories are uploaded in one request.
-	request_body {
-		max_size 200MB
-	}
 	# Database migration after an upgrade is started on the host (setup.sh, 127.0.0.1:9000), never from outside:
-	# these answer without a login while a migration is pending.
-	@local_only path /setup /setup/* /api/system/migrate_db /api/system/db_migration_status
-	respond @local_only 403
-	encode gzip
-	reverse_proxy 127.0.0.1:9000
+	# these answer without a login while a migration is pending. The regular expression also catches case,
+	# doubled slashes and suffixes (/migrate_db/, /migrate_db.json); paths with ";" (path parameters, which the
+	# server strips) are refused as a whole.
+	# (Refusals are handle blocks: Caddy runs handle before respond, so a bare respond would never be reached.)
+	@local_only path_regexp local_only (?i)^/+(setup|api/+system/+(migrate_db|db_migration_status))([/.;].*)?$
+	handle @local_only {
+		respond 403
+	}
+	@path_params path_regexp path_params ;
+	handle @path_params {
+		respond 400
+	}
+	# Analysis reports are uploaded in one request to /api/ce/submit; everything else is small.
+	@submit path /api/ce/submit
+	handle @submit {
+		request_body {
+			max_size 200MB
+		}
+		reverse_proxy 127.0.0.1:9000
+	}
+	handle {
+		request_body {
+			max_size 10MB
+		}
+		encode gzip
+		reverse_proxy 127.0.0.1:9000
+	}
 }

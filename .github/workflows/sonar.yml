@@ -14,7 +14,7 @@ on:
         default: none
       python-version:
         type: string
-        default: "3.12"
+        default: "3.13"
       java-version:
         type: string
         default: "21"
@@ -46,9 +46,13 @@ on:
         type: string
         default: https://sonar.synapselearn.io
       extra-args:
-        description: "More scanner arguments, one per line (-Dkey=value)"
+        description: "More scanner arguments separated by spaces or new lines (-Dkey=value; quote a whole flag that has spaces)"
         type: string
         default: ""
+      cache-version:
+        description: "Part of the scanner cache key; bump it with a server upgrade to drop old analyzers"
+        type: string
+        default: "26.12"
     secrets:
       SONAR_TOKEN:
         description: "Project analysis token of this repository's Sonar project"
@@ -65,14 +69,20 @@ jobs:
       group: sonar-${{ github.repository }}
       cancel-in-progress: true
     env:
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
       SONAR_HOST_URL: ${{ inputs.host-url }}
     steps:
       - name: Token present
         id: token
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}   # only this step and Analyse see the token, not tests or builds
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           if [ -z "$SONAR_TOKEN" ]; then
             echo "::notice::SONAR_TOKEN is not set (a fork, or the repository is not onboarded): analysis skipped"
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            # Community Build keeps one branch: an analysis of another branch would replace the default branch's.
+            echo "::notice::$GITHUB_REF is not the default branch ($DEFAULT_BRANCH): analysis skipped"
             echo "present=false" >> "$GITHUB_OUTPUT"
           else
             echo "present=true" >> "$GITHUB_OUTPUT"
@@ -99,26 +109,35 @@ jobs:
         if: steps.token.outputs.present == 'true' && inputs.setup-command != ''
         run: ${{ inputs.setup-command }}
 
-      - name: Test with coverage
-        if: steps.token.outputs.present == 'true' && inputs.test-command != ''
-        continue-on-error: ${{ !inputs.tests-must-pass }}
-        run: ${{ inputs.test-command }}
-
       - name: Build Java classes
         if: steps.token.outputs.present == 'true' && (inputs.language == 'java' || inputs.java)
         run: |
           mkdir -p .sonar-classes   # sonar.java.binaries must name a folder; empty means analysis without bytecode
           ${{ inputs.build-command }}
 
+      - name: Test with coverage
+        if: steps.token.outputs.present == 'true' && inputs.test-command != ''
+        continue-on-error: ${{ !inputs.tests-must-pass }}
+        run: ${{ inputs.test-command }}
+
+      - name: Coverage report present
+        if: steps.token.outputs.present == 'true' && inputs.test-command != ''
+        run: |
+          report=$(sed -n 's/^[[:space:]]*sonar\.\(python\.coverage\.reportPaths\|coverage\.jacoco\.xmlReportPaths\)[[:space:]]*=[[:space:]]*//p' sonar-project.properties | tr -d '\r' | head -1)
+          for f in ${report//,/ }; do
+            [ -s "$f" ] || echo "::warning::coverage report $f is missing or empty: the tests did not run to the end, coverage will show 0%"
+          done
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.token.outputs.present == 'true'
         with:
           path: ~/.sonar/cache
-          key: sonar-${{ runner.os }}-${{ hashFiles('sonar-project.properties') }}
-          restore-keys: sonar-${{ runner.os }}-
+          key: sonar-${{ runner.os }}-${{ inputs.cache-version }}
 
       - name: Analyse
         if: steps.token.outputs.present == 'true'
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         with:
           args: >
@@ -128,7 +147,7 @@ jobs:
             ${{ inputs.extra-args }}
 
       - name: Summary
-        if: always() && steps.token.outputs.present == 'true'
+        if: ${{ !cancelled() && steps.token.outputs.present == 'true' && hashFiles('sonar-project.properties') != '' }}
         run: |
-          key=$(sed -n 's/^sonar.projectKey=//p' sonar-project.properties | head -1)
+          key=$(sed -n 's/^[[:space:]]*sonar\.projectKey[[:space:]]*=[[:space:]]*//p' sonar-project.properties | tr -d '\r' | head -1)
           echo "SonarQube: $SONAR_HOST_URL/dashboard?id=$key" >> "$GITHUB_STEP_SUMMARY"
