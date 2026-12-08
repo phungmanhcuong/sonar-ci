@@ -5,6 +5,8 @@ name: sonar
 on:
   push:
     branches: [__BRANCH__]
+  pull_request:
+    branches: [__BRANCH__]
   workflow_dispatch:
 
 permissions:
@@ -17,3 +19,4 @@ jobs:
       language: __LANGUAGE__
 __WITH__    secrets:
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_PR_TOKEN: ${{ secrets.SONAR_PR_TOKEN }}

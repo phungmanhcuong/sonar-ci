@@ -4,11 +4,13 @@
     SONAR_ADMIN_TOKEN=squ_... python3 tools/onboard.py REGISTRY.json [--only a,b] [--rotate] [--dry-run]
 
 For each repository in the registry:
-  1. the Sonar project <owner>_<repo> exists (private, main branch = the repository's default branch);
-  2. the repository has the secret SONAR_TOKEN: a project analysis token named gh-<repo>, made when the secret is
+  1. the Sonar projects <owner>_<repo> and <owner>_<repo>_pr (pull requests) exist, private, with the same gate;
+  2. the repository has the secrets SONAR_TOKEN and SONAR_PR_TOKEN (also as a Dependabot secret, so Dependabot's
+     pull requests can pass the check): project analysis tokens gh-<repo> and gh-pr-<repo>, made when the secret is
      missing or with --rotate (the old token of that name is revoked first);
   3. the repository has .github/workflows/sonar.yml (calling the reusable workflow at this repo's commit) and
-     sonar-project.properties, merged to the default branch through a pull request.
+     sonar-project.properties, merged to the default branch through a pull request (auto-merge, after the required
+     check, when a ruleset protects the branch).
 
 The registry stays outside this public repository (it may name private repositories). One entry:
   {"repo": "aws-sqs-simulator", "language": "python",          # python | java | none
@@ -121,31 +123,36 @@ def onboard(entry: dict, sha: str, tag: str, rotate: bool, dry: bool) -> str:
     info = json.loads(sh("gh", "repo", "view", full, "--json", "defaultBranchRef,isArchived"))
     branch = info["defaultBranchRef"]["name"]
     done = []
-    # 1. project
-    if not sonar("GET", "projects/search", projects=key)["components"]:
-        done.append("project")
-        if not dry:
-            sonar("POST", "projects/create", project=key, name=repo, mainBranch=branch, visibility="private")
+    # 1. projects: the repository's and its pull requests'
+    for k, name in ((key, repo), (key + "_pr", repo + " (pull requests)")):
+        if not sonar("GET", "projects/search", projects=k)["components"]:
+            done.append("project" if k == key else "pr-project")
+            if not dry:
+                sonar("POST", "projects/create", project=k, name=name, mainBranch=branch, visibility="private")
     # 1b. quality gate: without a coverage report, coverage on new code would read 0 % and fail every change
     has_cov = (entry.get("language") == "python" and entry.get("test")) or entry.get("jacoco")
     gate = "Shared Gate" if has_cov else "Shared Gate (no tests)"
-    current = None if (dry and "project" in done) else \
-        sonar("GET", "qualitygates/get_by_project", project=key).get("qualityGate", {}).get("name")
-    if current != gate:
-        done.append("gate")
-        if not dry:
-            sonar("POST", "qualitygates/select", gateName=gate, projectKey=key)
+    for k in (key, key + "_pr"):
+        new = dry and ("project" in done if k == key else "pr-project" in done)
+        current = None if new else sonar("GET", "qualitygates/get_by_project", project=k).get("qualityGate", {}).get("name")
+        if current != gate:
+            done.append("gate")
+            if not dry:
+                sonar("POST", "qualitygates/select", gateName=gate, projectKey=k)
     # 2. token
-    has_secret = "SONAR_TOKEN" in sh("gh", "secret", "list", "-R", full, "--json", "name", "-q", ".[].name").split()
-    if rotate or not has_secret:
-        done.append("token")
-        if not dry:
-            name = f"gh-{repo}"
-            mine = sonar("GET", "user_tokens/search")["userTokens"]
-            if any(t["name"] == name for t in mine):
-                sonar("POST", "user_tokens/revoke", name=name)
-            tok = sonar("POST", "user_tokens/generate", name=name, type="PROJECT_ANALYSIS_TOKEN", projectKey=key)
-            sh("gh", "secret", "set", "SONAR_TOKEN", "-R", full, input=tok["token"])
+    secrets = sh("gh", "secret", "list", "-R", full, "--json", "name", "-q", ".[].name").split()
+    bot = sh("gh", "secret", "list", "-R", full, "--app", "dependabot", "--json", "name", "-q", ".[].name",
+             check=False).split()
+    for secret, name, k, apps in (("SONAR_TOKEN", f"gh-{repo}", key, ("actions",)),
+                                  ("SONAR_PR_TOKEN", f"gh-pr-{repo}", key + "_pr", ("actions", "dependabot"))):
+        if rotate or secret not in secrets or ("dependabot" in apps and secret not in bot):
+            done.append("token" if k == key else "pr-token")
+            if not dry:
+                if any(t["name"] == name for t in sonar("GET", "user_tokens/search")["userTokens"]):
+                    sonar("POST", "user_tokens/revoke", name=name)
+                tok = sonar("POST", "user_tokens/generate", name=name, type="PROJECT_ANALYSIS_TOKEN", projectKey=k)
+                for app in apps:
+                    sh("gh", "secret", "set", secret, "-R", full, "--app", app, input=tok["token"])
     # 3. files, through a pull request
     with tempfile.TemporaryDirectory() as tmp:
         sh("gh", "repo", "clone", full, tmp, "--", "--depth", "1", "-q")
@@ -173,7 +180,12 @@ def onboard(entry: dict, sha: str, tag: str, rotate: bool, dry: bool) -> str:
                 if not existing:
                     sh("gh", "pr", "create", "-R", full, "--base", branch, "--head", BRANCH,
                        "--title", "Analyse with the shared SonarQube", "--body", body)
-                sh("gh", "pr", "merge", "-R", full, BRANCH, "--squash", "--delete-branch")
+                sh("gh", "repo", "edit", full, "--enable-auto-merge")
+                merged = subprocess.run(["gh", "pr", "merge", "-R", full, BRANCH, "--squash", "--delete-branch"],
+                                        capture_output=True, text=True)
+                if merged.returncode:      # a ruleset requires the check first: merge when it passes
+                    sh("gh", "pr", "merge", "-R", full, BRANCH, "--squash", "--delete-branch", "--auto")
+                    done.append("auto-merge")
     return ",".join(done) or "up to date"
 
 
