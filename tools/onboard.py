@@ -17,8 +17,12 @@ The registry stays outside this public repository (it may name private repositor
    "build": "mvn -B -q -DskipTests compile",                   # optional (java)
    "binaries": "target/classes",                               # java; default .sonar-classes (empty: no bytecode)
    "jacoco": "target/site/jacoco/jacoco.xml",                  # optional (java coverage)
-   "python_version": "3.12", "java_version": "21",
-   "exclusions": ["docs/**"], "properties": {"sonar.cpd.exclusions": "..."}, "with": {"tests-must-pass": true}}
+   "python_version": "3.12", "java_version": "21", "java_source": "8",          # java_source: language level analysed
+   "exclusions": ["docs/**"],                                  # not analysed at all
+   "coverage_exclusions": ["scripts/**"],                      # analysed, not counted for coverage (examples/** always)
+   "properties": {"sonar.cpd.exclusions": "..."}, "with": {"tests-must-pass": true}}
+A repository with a coverage report (python with "test", java with "jacoco") gets the gate "Shared Gate"; any other
+gets "Shared Gate (no tests)", which has no coverage condition.
 Needs gh (authenticated) and git. SONAR_ADMIN_TOKEN: a user token of a Sonar administrator; never put it in GitHub.
 """
 from __future__ import annotations
@@ -80,9 +84,10 @@ def properties(entry: dict, key: str) -> str:
         lines.append("sonar.python.coverage.reportPaths=coverage.xml")
     if lang == "java" or entry.get("with", {}).get("java"):
         lines.append(f"sonar.java.binaries={entry.get('binaries', '.sonar-classes')}")
-        lines.append(f"sonar.java.source={entry.get('java_version', '21')}")
+        lines.append(f"sonar.java.source={entry.get('java_source', entry.get('java_version', '21'))}")
         if entry.get("jacoco"):
             lines.append(f"sonar.coverage.jacoco.xmlReportPaths={entry['jacoco']}")
+    lines.append("sonar.coverage.exclusions=" + ",".join(["**/examples/**"] + entry.get("coverage_exclusions", [])))
     for k, v in entry.get("properties", {}).items():
         lines.append(f"{k}={v}")
     return "\n".join(lines) + "\n"
@@ -117,6 +122,14 @@ def onboard(entry: dict, sha: str, tag: str, rotate: bool, dry: bool) -> str:
         done.append("project")
         if not dry:
             sonar("POST", "projects/create", project=key, name=repo, mainBranch=branch, visibility="private")
+    # 1b. quality gate: without a coverage report, coverage on new code would read 0 % and fail every change
+    has_cov = (entry.get("language") == "python" and entry.get("test")) or entry.get("jacoco")
+    gate = "Shared Gate" if has_cov else "Shared Gate (no tests)"
+    current = sonar("GET", "qualitygates/get_by_project", project=key).get("qualityGate", {}).get("name")
+    if current != gate:
+        done.append("gate")
+        if not dry:
+            sonar("POST", "qualitygates/select", gateName=gate, projectKey=key)
     # 2. token
     has_secret = "SONAR_TOKEN" in sh("gh", "secret", "list", "-R", full, "--json", "name", "-q", ".[].name").split()
     if rotate or not has_secret:

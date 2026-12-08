@@ -100,6 +100,16 @@ if ! api "$API/qualitygates/list" | grep -q "\"name\":\"$GATE\""; then
 fi
 api -X POST "$API/qualitygates/set_as_default" --data-urlencode "name=$GATE"
 echo "default gate: $GATE"
+# A second gate for repositories whose analysis runs no tests (no coverage report): the same conditions without
+# coverage on new code, which would otherwise read 0 % and fail every change. onboard.py picks it for them.
+NOTESTS="Shared Gate (no tests)"
+if ! api "$API/qualitygates/list" | grep -q "\"name\":\"$NOTESTS\""; then
+  api -X POST "$API/qualitygates/copy" --data-urlencode "sourceName=$GATE" --data-urlencode "name=$NOTESTS" >/dev/null
+fi
+api "$API/qualitygates/show?name=$(printf %s "$NOTESTS" | sed 's/ /%20/g; s/(/%28/g; s/)/%29/g')" \
+  | python3 -c 'import json,sys; [print(c["id"]) for c in json.load(sys.stdin)["conditions"] if c["metric"] == "new_coverage"]' \
+  | while read -r id; do api -X POST "$API/qualitygates/delete_condition" --data-urlencode "id=$id"; done
+echo "gate for repositories without tests: $NOTESTS"
 
 # 8. HTTPS through the host's Caddy: the site file, and the import line in the main Caddyfile.
 sudo install -d -m 755 /etc/caddy/sites

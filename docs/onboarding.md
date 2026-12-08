@@ -15,6 +15,7 @@
    | `build`, `binaries` | Java: the command that compiles, and the folder(s) of classes (wildcards allowed). Without them the Java code is analysed without bytecode (fewer rules) |
    | `jacoco` | Java: path of the JaCoCo XML report |
    | `python_version`, `java_version` | Versions to set up and to analyse for |
+   | `java_source` | Java language level of the code, when older than the JDK it is built with (e.g. `8`) |
    | `exclusions` | Extra `sonar.exclusions` patterns (generated files, vendored code, data) |
    | `properties` | Any other `sonar.*` property |
    | `with` | Any other input of the reusable workflow, e.g. `{"gate-blocking": true}`, `{"java": true}` for Python repositories with some Java |
