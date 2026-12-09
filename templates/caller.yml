@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   sonar:
-    uses: phungmanhcuong/sonar-ci/.github/workflows/sonar.yml@__SHA__ # __TAG__
+    uses: phungmanhcuong/sonar-ci/.github/workflows/sonar-reusable.yml@__SHA__ # __TAG__
     with:
       language: __LANGUAGE__
 __WITH__    secrets:

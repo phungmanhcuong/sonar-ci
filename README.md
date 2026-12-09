@@ -6,7 +6,8 @@ to send its analysis there.
 | Part | What it is |
 |---|---|
 | `server/` | SonarQube Community Build + PostgreSQL in Docker Compose, published over HTTPS by the host's Caddy |
-| `.github/workflows/sonar.yml` | Reusable workflow: runs the tests with coverage, then the official SonarQube scan action |
+| `.github/workflows/sonar-reusable.yml` | Reusable workflow: runs the tests with coverage, then the official SonarQube scan action |
+| `.github/workflows/sonar.yml` | This repository's own caller, like the one in every onboarded repository |
 | `templates/caller.yml` | The workflow a repository adds (written for it by `tools/onboard.py`) |
 | `tools/onboard.py` | Creates the Sonar projects and tokens, sets the secrets, adds the two files by pull request, adds the ruleset |
 | `templates/ruleset.json` | The ruleset that makes the check mandatory |
@@ -61,7 +62,7 @@ permissions:
   contents: read
 jobs:
   sonar:
-    uses: phungmanhcuong/sonar-ci/.github/workflows/sonar.yml@<commit sha> # v1.2.0
+    uses: phungmanhcuong/sonar-ci/.github/workflows/sonar-reusable.yml@<commit sha> # <tag>
     with:
       language: python
       setup-command: "pip install -e '.[test]' pytest-cov"
@@ -72,7 +73,13 @@ jobs:
 ```
 
 `sonar-project.properties` holds the project key, what is code and what is tests, exclusions and the coverage
-report path. Inputs of the reusable workflow: see the top of [`.github/workflows/sonar.yml`](.github/workflows/sonar.yml).
+report path. Inputs of the reusable workflow: see the top of
+[`.github/workflows/sonar-reusable.yml`](.github/workflows/sonar-reusable.yml).
+
+Up to v1.2.0 the reusable workflow was `.github/workflows/sonar.yml`. A caller pinned to a commit up to v1.2.0
+keeps that path and keeps working; a caller pinned to a later commit uses `sonar-reusable.yml`. The two names
+differ because `tools/onboard.py` writes the caller to `.github/workflows/sonar.yml` in every repository, this
+one included.
 
 ## License
 

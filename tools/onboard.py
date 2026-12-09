@@ -8,7 +8,8 @@ For each repository in the registry:
   2. the repository has the secrets SONAR_TOKEN and SONAR_PR_TOKEN (also as a Dependabot secret, so Dependabot's
      pull requests can pass the check): project analysis tokens gh-<repo> and gh-pr-<repo>, made when the secret is
      missing or with --rotate (the old token of that name is revoked first);
-  3. the repository has .github/workflows/sonar.yml (calling the reusable workflow at this repo's commit) and
+  3. the repository has .github/workflows/sonar.yml (calling this repo's reusable workflow,
+     .github/workflows/sonar-reusable.yml, at this repo's commit) and
      sonar-project.properties, merged to the default branch through a pull request (auto-merge, after the required
      check, when a ruleset protects the branch);
   4. with --require-check: the ruleset templates/ruleset.json on the default branch (changes only through a pull
@@ -49,6 +50,9 @@ OWNER = "phungmanhcuong"
 HOST = os.environ.get("SONAR_HOST_URL", "https://sonar.synapselearn.io")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 BRANCH = "sonar-onboarding"
+# The workflow written into every onboarded repository, this one included. The reusable workflow it calls
+# (the `uses:` line of templates/caller.yml) must have another file name, or onboarding this repository replaces it.
+CALLER_PATH = ".github/workflows/sonar.yml"
 TEST_PATTERNS = ["**/tests/**", "**/test/**", "**/test_*.py", "**/*_test.py", "**/conftest.py", "**/src/test/**",
                  "**/*Test.java", "**/*Tests.java", "**/*IT.java"]
 COMMON_EXCLUSIONS = ["**/.venv/**", "**/venv/**", "**/node_modules/**", "**/build/**", "**/dist/**", "**/target/**",
@@ -238,7 +242,7 @@ def merge_files(t: Target, tmp: str, files: dict, tag: str) -> bool:
     tools.sh("git", "add", *files, cwd=tmp)
     tools.sh("git", "commit", "-q", "-m", "Analyse with the shared SonarQube (sonar-ci)", cwd=tmp)
     tools.sh("git", "push", "-q", "-f", "origin", BRANCH, cwd=tmp)
-    body = (f"Adds the shared SonarQube analysis: `.github/workflows/sonar.yml` calls "
+    body = (f"Adds the shared SonarQube analysis: `{CALLER_PATH}` calls "
             f"`{OWNER}/sonar-ci` at {tag}; settings in `sonar-project.properties`. It runs on push to "
             f"`{t.branch}` and on manual dispatch.")
     existing = tools.sh("gh", "pr", "list", "-R", full, "--head", BRANCH, "--json", "number", "-q", ".[].number")
@@ -259,7 +263,7 @@ def ensure_files(t: Target, sha: str, tag: str) -> list:
     """Step 3. The workflow and the analysis settings, through a pull request."""
     with tempfile.TemporaryDirectory() as tmp:
         t.tools.sh("gh", "repo", "clone", t.full, tmp, "--", "--depth", "1", "-q")
-        files = {".github/workflows/sonar.yml": caller(t.entry, t.branch, sha, tag),
+        files = {CALLER_PATH: caller(t.entry, t.branch, sha, tag),
                  "sonar-project.properties": properties(t.entry, t.key)}
         changed = {p: text for p, text in files.items()
                    if not (pathlib.Path(tmp, p).exists() and pathlib.Path(tmp, p).read_text() == text)}

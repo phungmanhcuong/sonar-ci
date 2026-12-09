@@ -23,6 +23,9 @@ SELF_ENTRY = {"repo": "sonar-ci", "language": "python", "python_version": "3.12"
               "setup": "pip install pytest pytest-cov",
               "test": "pytest -q --cov=. --cov-report=xml:coverage.xml",
               "coverage_exclusions": ["server/**"]}
+# Up to this commit (v1.2.0) the reusable workflow was .github/workflows/sonar.yml, the path of every caller.
+LAST_COMMIT_WITH_OLD_NAME = "4573201ca6bf40fa65acd11a5f582162be02503f"
+USES = re.compile(r"^    uses: phungmanhcuong/sonar-ci/(\S+)@([0-9a-f]{40}) # (\S+)$", re.M)
 
 
 class Response(io.BytesIO):
@@ -222,7 +225,7 @@ def test_caller_pins_the_workflow_and_passes_the_commands():
     lines = text.splitlines()
     assert lines[0] == "# Shared SonarQube analysis (phungmanhcuong/sonar-ci). Settings: sonar-project.properties."
     assert lines[1] == "name: sonar"
-    assert f"    uses: phungmanhcuong/sonar-ci/.github/workflows/sonar.yml@{SHA} # v1.2.3" in lines
+    assert f"    uses: phungmanhcuong/sonar-ci/.github/workflows/sonar-reusable.yml@{SHA} # v1.2.3" in lines
     assert text.count("    branches: [trunk]") == 2
     assert "      language: python" in lines
     assert '      setup-command: "pip install pytest-cov"' in lines
@@ -246,11 +249,43 @@ def test_caller_quotes_a_command_with_quotes():
 
 
 def test_this_repository_uses_what_the_tool_generates():
-    workflow = (ROOT / ".github/workflows/sonar.yml").read_text()
-    sha, tag = re.search(r"sonar\.yml@([0-9a-f]{40}) # (\S+)", workflow).groups()
-    assert workflow == onboard.caller(SELF_ENTRY, "main", sha, tag)
+    workflow = (ROOT / onboard.CALLER_PATH).read_text()
+    used, sha, tag = USES.search(workflow).groups()
+    generated = onboard.caller(SELF_ENTRY, "main", sha, tag)
+    if sha == LAST_COMMIT_WITH_OLD_NAME:    # still pinned to v1.2.0: only the name of the reusable workflow differs
+        assert used == onboard.CALLER_PATH
+        generated = generated.replace(reusable_path(generated) + "@", used + "@")
+    assert workflow == generated
     assert (ROOT / "sonar-project.properties").read_text() == onboard.properties(SELF_ENTRY,
                                                                                   "phungmanhcuong_sonar-ci")
+
+
+# --- the reusable workflow the caller points at -----------------------------------------------------------------------
+
+def reusable_path(caller_text):
+    """The file of this repository that a caller's `uses:` line names."""
+    return USES.search(caller_text).group(1)
+
+
+def test_generated_caller_uses_the_reusable_workflow_of_this_repository():
+    path = reusable_path(onboard.caller(ENTRY, "main", SHA, "v1"))
+    assert path == ".github/workflows/sonar-reusable.yml"
+    text = (ROOT / path).read_text()
+    # reusable: triggered by workflow_call and by nothing else
+    assert re.search(r"^on:\n  workflow_call:\n", text, re.M)
+    assert not re.search(r"^  (push|pull_request|workflow_dispatch):", text, re.M)
+    # the inputs and secrets a generated caller passes exist
+    for name in ("language", "setup-command", "test-command", "build-command", "python-version", "java-version",
+                 "tests-must-pass"):
+        assert f"\n      {name}:\n" in text
+    assert "\n      SONAR_TOKEN:\n" in text and "\n      SONAR_PR_TOKEN:\n" in text
+
+
+def test_reusable_workflow_is_not_the_file_onboarding_writes():
+    # onboard.py writes CALLER_PATH into every repository, this one too: a reusable workflow there gets replaced
+    assert reusable_path(onboard.caller(ENTRY, "main", SHA, "v1")) != onboard.CALLER_PATH
+    assert reusable_path((ROOT / "templates/caller.yml").read_text().replace("__SHA__", SHA)) != onboard.CALLER_PATH
+    assert "workflow_call" not in (ROOT / onboard.CALLER_PATH).read_text()
 
 
 # --- Tools: the command runner and the Sonar client -------------------------------------------------------------------
@@ -524,7 +559,7 @@ def test_main_onboards_every_entry(world, registry, capsys):
                                        "demo: project,pr-project,gate,gate,files\n")
     assert [c[3] for c in world.ran("gh repo view")] == ["phungmanhcuong/other", "phungmanhcuong/demo"]
     # the caller is pinned to this checkout's commit and tag
-    assert f"sonar.yml@{SHA} # v9.9.9\n" in world.repo_files[".github/workflows/sonar.yml"]
+    assert f"sonar-reusable.yml@{SHA} # v9.9.9\n" in world.repo_files[".github/workflows/sonar.yml"]
     assert world.gates["phungmanhcuong_other"] == "Shared Gate (no tests)"
     assert world.gates["phungmanhcuong_demo"] == "Shared Gate"
 
@@ -536,7 +571,7 @@ def test_main_only_and_dry_run_and_untagged_commit(world, registry, capsys):
     out = capsys.readouterr().out
     assert out.endswith("other: project,pr-project,gate,gate,token,pr-token,files\n")
     assert "demo" not in out
-    assert f"sonar.yml@{SHA} # {SHA[:7]}\n" in out
+    assert f"sonar-reusable.yml@{SHA} # {SHA[:7]}\n" in out
     assert world.posts() == []
 
 
