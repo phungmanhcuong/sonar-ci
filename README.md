@@ -10,6 +10,7 @@ to send its analysis there.
 | `templates/caller.yml` | The workflow a repository adds (written for it by `tools/onboard.py`) |
 | `tools/onboard.py` | Creates the Sonar projects and tokens, sets the secrets, adds the two files by pull request, adds the ruleset |
 | `templates/ruleset.json` | The ruleset that makes the check mandatory |
+| `tests/` | Tests of `tools/onboard.py` with a fake GitHub and Sonar: `pip install pytest pytest-cov && pytest -q --cov=.` |
 | `docs/` | [Operations](docs/operations.md), [adding a repository](docs/onboarding.md) |
 
 ## How a repository is analysed
