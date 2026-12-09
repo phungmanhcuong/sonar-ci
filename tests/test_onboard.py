@@ -362,7 +362,8 @@ def test_module_level_sonar_talks_http_to_the_host(monkeypatch):
             """Keeps the test output quiet."""
 
     server = http.server.HTTPServer(("localhost", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    # shutdown() waits for the serving loop to look up: at the default poll of 0.5 s that wait was 80 % of the suite
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         monkeypatch.setattr(onboard, "HOST", f"http://localhost:{server.server_port}")
         monkeypatch.setenv("SONAR_ADMIN_TOKEN", "squ_local")
