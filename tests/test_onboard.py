@@ -50,6 +50,7 @@ class World:
         self.fail = None            # a command prefix that fails
         self.remote_branches = "origin/main"
         self.tag = "v9.9.9"
+        self.default_branch = "main"
         self.tools = onboard.Tools(run=self.run, urlopen=self.urlopen)
 
     # --- commands -------------------------------------------------------------------------------------------------
@@ -62,7 +63,7 @@ class World:
             return types.SimpleNamespace(returncode=1, stdout="", stderr="boom: " + self.fail)
         rc, out, err = 0, "", ""
         if line.startswith("gh repo view"):
-            out = json.dumps({"defaultBranchRef": {"name": "main"}, "isArchived": False})
+            out = json.dumps({"defaultBranchRef": {"name": self.default_branch}, "isArchived": False})
         elif line.startswith("gh secret list"):
             out = "\n".join(self.secrets["dependabot" if "dependabot" in args else "actions"])
         elif line.startswith("gh secret set"):
@@ -435,6 +436,25 @@ def test_onboard_a_new_repository(world):
     assert world.ran("gh repo edit") == [["gh", "repo", "edit", "phungmanhcuong/demo", "--enable-auto-merge"]]
     assert len(world.ran("gh pr merge")) == 1
     assert not world.ran("gh api")
+
+
+# What the pull request of onboarding says about each trigger of the workflow it adds.
+TRIGGER_TEXT = {"push": "on push to `trunk`", "pull_request": "on pull requests into `trunk`",
+                "workflow_dispatch": "on manual dispatch"}
+
+
+def test_onboarding_pull_request_names_every_trigger_of_the_caller(world):
+    world.default_branch = "trunk"
+    run_onboard(world)
+    workflow = world.repo_files[onboard.CALLER_PATH]
+    triggers = re.findall(r"^  (\w+):", workflow.split("\non:\n", 1)[1].split("\n\n", 1)[0], re.M)
+    # a trigger added to or removed from templates/caller.yml must change the text too
+    assert sorted(triggers) == sorted(TRIGGER_TEXT)
+    body = world.ran("gh pr create")[0][-1]
+    said = body.split("It runs ", 1)[1].rstrip(".")
+    assert sorted(re.split(r", | and ", said)) == sorted(TRIGGER_TEXT.values())
+    for trigger in ("push", "pull_request"):
+        assert f"  {trigger}:\n    branches: [trunk]\n" in workflow
 
 
 def test_onboard_again_is_up_to_date(world):
