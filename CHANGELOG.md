@@ -11,6 +11,8 @@ What changed in each release. A repository pins one release in the `uses:` line 
   `server/setup.sh`.
 - This repository's own workflow is pinned to v1.3.0.
 - Added this changelog.
+- `tools/onboard.py`: the pull request it opens in an onboarded repository now says that the analysis also runs on
+  pull requests (it named push and manual dispatch only).
 
 ## v1.3.0 (2026-12-09)
 

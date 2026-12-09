@@ -244,7 +244,7 @@ def merge_files(t: Target, tmp: str, files: dict, tag: str) -> bool:
     tools.sh("git", "push", "-q", "-f", "origin", BRANCH, cwd=tmp)
     body = (f"Adds the shared SonarQube analysis: `{CALLER_PATH}` calls "
             f"`{OWNER}/sonar-ci` at {tag}; settings in `sonar-project.properties`. It runs on push to "
-            f"`{t.branch}` and on manual dispatch.")
+            f"`{t.branch}`, on pull requests into `{t.branch}` and on manual dispatch.")
     existing = tools.sh("gh", "pr", "list", "-R", full, "--head", BRANCH, "--json", "number", "-q", ".[].number")
     if not existing:
         tools.sh("gh", "pr", "create", "-R", full, "--base", t.branch, "--head", BRANCH,
