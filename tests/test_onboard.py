@@ -23,8 +23,6 @@ SELF_ENTRY = {"repo": "sonar-ci", "language": "python", "python_version": "3.12"
               "setup": "pip install pytest pytest-cov",
               "test": "pytest -q --cov=. --cov-report=xml:coverage.xml",
               "coverage_exclusions": ["server/**"]}
-# Up to this commit (v1.2.0) the reusable workflow was .github/workflows/sonar.yml, the path of every caller.
-LAST_COMMIT_WITH_OLD_NAME = "4573201ca6bf40fa65acd11a5f582162be02503f"
 USES = re.compile(r"^    uses: phungmanhcuong/sonar-ci/(\S+)@([0-9a-f]{40}) # (\S+)$", re.M)
 
 
@@ -251,11 +249,8 @@ def test_caller_quotes_a_command_with_quotes():
 def test_this_repository_uses_what_the_tool_generates():
     workflow = (ROOT / onboard.CALLER_PATH).read_text()
     used, sha, tag = USES.search(workflow).groups()
-    generated = onboard.caller(SELF_ENTRY, "main", sha, tag)
-    if sha == LAST_COMMIT_WITH_OLD_NAME:    # still pinned to v1.2.0: only the name of the reusable workflow differs
-        assert used == onboard.CALLER_PATH
-        generated = generated.replace(reusable_path(generated) + "@", used + "@")
-    assert workflow == generated
+    assert used == ".github/workflows/sonar-reusable.yml"   # the old path (up to v1.2.0) is no longer accepted
+    assert workflow == onboard.caller(SELF_ENTRY, "main", sha, tag)
     assert (ROOT / "sonar-project.properties").read_text() == onboard.properties(SELF_ENTRY,
                                                                                   "phungmanhcuong_sonar-ci")
 
