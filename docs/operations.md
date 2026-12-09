@@ -1,29 +1,47 @@
 # Operating the server
 
-The server runs on one Docker host that already runs Caddy for another site. Paths below are the host's.
+SonarQube and its PostgreSQL database run in Docker Compose on one Linux host. The host's Caddy web server
+publishes SonarQube over HTTPS. The paths below are paths on that host.
 
 | What | Where |
 |---|---|
-| Compose file | `/opt/sonarqube/compose.yaml` (from `server/compose.yaml`), unit `sonarqube.service` |
-| Secrets | `/mnt/data/sonarqube/secrets/` (mode 700): `db.env`, `sonar.env`, `admin.pw` |
-| Backups | `/mnt/data/sonarqube/backups/`, nightly `pg_dump` at 19:30 UTC (`sonarqube-backup.timer`), 7 days kept |
-| HTTPS | `/etc/caddy/sites/sonar.caddy`, loaded by `import /etc/caddy/sites/*.caddy` in the host's Caddyfile |
-| Local API | `http://127.0.0.1:9000` (only on the host; the UI from a laptop: `ssh -L 9000:127.0.0.1:9000 host`) |
+| Compose file | `/opt/sonarqube/compose.yaml` (a copy of `server/compose.yaml`), started by the systemd unit `sonarqube.service` |
+| Secrets | `/mnt/data/sonarqube/secrets/` (readable by the owner only): `db.env`, `sonar.env`, `admin.pw` |
+| Backups | `/mnt/data/sonarqube/backups/`: a database dump every night at 19:30 UTC (`sonarqube-backup.timer`), kept for 7 days |
+| HTTPS | `/etc/caddy/sites/sonar.caddy`, loaded by the line `import /etc/caddy/sites/*.caddy` in the host's Caddyfile |
+| Local API | `http://127.0.0.1:9000`, reachable only on the host. To open the UI from a laptop: `ssh -L 9000:127.0.0.1:9000 host` |
 
 ## Install or upgrade
 
-Community Build ships a release every month and supports only the latest one. To upgrade, change the image tag and
-digest in `server/compose.yaml`, then:
+The host needs Docker with Compose, systemd, a running Caddy (`/usr/local/bin/caddy`), `sudo`, `curl`, `openssl`,
+`python3`, and a DNS name that points at it. The same two
+commands install the server and upgrade it:
 
 ```bash
 rsync -a --delete server/ host:sonar-ci-server/
 ssh host 'SONAR_DOMAIN=sonar.example.com bash ~/sonar-ci-server/setup.sh'
 ```
 
-`setup.sh` dumps the database first when the compose file changed (`backups/sonar-before-upgrade-*.sql.gz`),
-recreates the containers, starts the database migration on the local API (the public `/setup` and
-`/api/system/migrate_db` answer 403), and waits until the server is `UP`. Read the release notes first: some
-releases must be passed through on the way to a later one.
+| Variable | Meaning |
+|---|---|
+| `SONAR_DOMAIN` | The DNS name of the server. Required |
+| `CADDYFILE` | The host's main Caddyfile. Default `/etc/caddy/research-desk.Caddyfile` |
+| `CADDY_UNIT` | The systemd unit of Caddy, reloaded at the end. Default `research-caddy` |
+
+On a new host `setup.sh` creates the database password, replaces the default `admin` password with a random one
+(saved in `admin.pw`), makes the server private, creates the two quality gates and adds the HTTPS site.
+
+To upgrade, change the image tag and digest in `server/compose.yaml`, then run the two commands again.
+SonarQube Community Build has a new release every month and only the latest one is supported. Read the release
+notes first: some releases must be installed on the way to a later one. When the compose file changed,
+`setup.sh`:
+
+1. dumps the database to `backups/sonar-before-upgrade-*.sql.gz` (an upgrade changes the database and cannot be
+   undone);
+2. recreates the containers;
+3. starts the database migration on the local API. From the internet, `/setup` and `/api/system/migrate_db`
+   answer 403;
+4. waits until the server reports `UP`.
 
 ## Restore
 
@@ -36,29 +54,34 @@ sudo docker run --rm -v sonarqube_data:/d alpine sh -c 'rm -rf /d/es*'   # the s
 sudo systemctl start sonarqube
 ```
 
-Restore into an empty database (`dropdb`/`createdb` first), not over a live one.
+Restore into an empty database (`dropdb` and `createdb` first), not over a live one.
 
 ## Tokens
 
-- Each repository: a project analysis token `gh-<repo>` in its secret `SONAR_TOKEN`. Rotate one or all:
-  `SONAR_ADMIN_TOKEN=... python3 tools/onboard.py REGISTRY.json --rotate [--only repo]`
-  (the old token is revoked, the new one written to the secret).
-- The onboarding script uses an administrator's user token. Keep it out of GitHub; revoke it in
+- Each repository has two project analysis tokens: `gh-<repo>` in its secret `SONAR_TOKEN` and `gh-pr-<repo>` in
+  its secret `SONAR_PR_TOKEN`. To replace them for one repository or for all:
+  `SONAR_ADMIN_TOKEN=... python3 tools/onboard.py REGISTRY.json --rotate [--only repo]`.
+  The old tokens are revoked and the new ones are written to the secrets.
+- The onboarding tool uses a user token of an administrator. Keep it out of GitHub. Revoke it in SonarQube under
   *My Account > Security* when it is no longer needed.
-- A leaked project token lets the holder send analyses to that one project (it can overwrite its results);
-  it cannot read code or results. Rotate it.
+- Someone who gets a project token can send analyses to that one project, and so overwrite its results. They
+  cannot read code or results. Rotate the token.
 
 ## Take it off the internet
 
-Remove `/etc/caddy/sites/sonar.caddy` and reload Caddy. SonarQube stays reachable on the host's 127.0.0.1:9000.
-Stop it entirely with `sudo systemctl stop sonarqube`.
+Remove `/etc/caddy/sites/sonar.caddy` and reload Caddy. SonarQube stays reachable on the host at
+`127.0.0.1:9000`. To stop it entirely: `sudo systemctl stop sonarqube`.
 
-## Mandatory check: what to know
+## The mandatory check: what to know
 
-- Every change to a protected default branch goes through a pull request whose check `sonar / sonar` passed;
-  nobody can bypass it, including the owner and scripts that used to push to main. To lift it for one repository:
-  repository Settings > Rules > Rulesets > "Sonar check required (sonar-ci)" > disable (or delete).
-- When the server is down, no pull request can be merged (the check cannot run). Keep the server up; or disable the
-  rulesets for the outage.
-- An issue that is not a problem: mark it *False positive* or *Accept* in the project `<key>` with a comment. The
-  `_pr` project only compares a pull request with its base, so an existing issue never fails a pull request.
+- Every change to a protected default branch goes through a pull request whose check `sonar / sonar` passed.
+  Nobody can bypass it: not the owner, and not scripts that used to push to the default branch. To lift it for
+  one repository, open the repository's Settings > Rules > Rulesets > "Sonar check required (sonar-ci)" and
+  disable or delete it.
+- When the server is down, the check cannot run and no pull request can be merged. Keep the server up, or disable
+  the rulesets during the outage.
+- When an issue is not a real problem, mark it *False positive* or *Accept* in the project
+  `phungmanhcuong_<repo>`, with a comment. The `_pr` project only compares a pull request with its base, so an
+  issue that already exists never fails a pull request.
+
+How to connect a repository: [onboarding](onboarding.md). Overview: [README](../README.md).
