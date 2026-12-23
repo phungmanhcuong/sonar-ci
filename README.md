@@ -174,6 +174,10 @@ python3 -m pytest -q --cov=.
 
 The tests replace GitHub and SonarQube with fakes, so nothing leaves the machine.
 
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the setup and the checks. Security: [SECURITY.md](SECURITY.md).
+
 ## License
 
 [MIT](LICENSE)
